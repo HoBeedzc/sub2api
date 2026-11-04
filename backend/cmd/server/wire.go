@@ -149,6 +149,7 @@ func provideCleanup(
 	opencodeGoUsage *service.OpenCodeGoUsageService,
 	auditLog *service.AuditLogService,
 	openAIAutoReset *service.OpenAIQuotaAutoResetService,
+	adminNotify *service.AdminNotifyService,
 	promptAudit *securityaudit.PromptService,
 	pluginManager *service.PluginManager,
 ) func() {
@@ -203,6 +204,7 @@ func provideCleanup(
 		opencodeGoUsage,
 		auditLog,
 		openAIAutoReset,
+		adminNotify,
 		promptAudit,
 		pluginManager,
 	).Cleanup
@@ -259,6 +261,7 @@ func provideAppLifecycle(
 	opencodeGoUsage *service.OpenCodeGoUsageService,
 	auditLog *service.AuditLogService,
 	openAIAutoReset *service.OpenAIQuotaAutoResetService,
+	adminNotify *service.AdminNotifyService,
 	promptAudit *securityaudit.PromptService,
 	pluginManager *service.PluginManager,
 ) *AppLifecycle {
@@ -454,6 +457,12 @@ func provideAppLifecycle(
 				{"BalanceNotifyService", func() error {
 					if balanceNotify != nil {
 						balanceNotify.Stop()
+					}
+					return nil
+				}},
+				{"AdminNotifyService", func() error {
+					if adminNotify != nil {
+						adminNotify.Stop()
 					}
 					return nil
 				}},
