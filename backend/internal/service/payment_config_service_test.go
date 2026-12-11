@@ -3,13 +3,16 @@ package service
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/enttest"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 
 	"entgo.io/ent/dialect"
 	entsql "entgo.io/ent/dialect/sql"
@@ -572,6 +575,77 @@ func TestUpdatePaymentConfig_PersistsInvoiceFeeRate(t *testing.T) {
 
 	if repo.values[SettingInvoiceFeeRate] != "8.00" {
 		t.Fatalf("invoice fee rate = %q, want 8.00", repo.values[SettingInvoiceFeeRate])
+	}
+}
+
+// TestUpdatePaymentConfig_AcceptsFeeRatesWithInexactFloatRepresentation 覆盖 8.7、4.35、
+// 0.29 这类合法费率：它们在 float64 里是 8.699999…，乘 100 得 869.9999999999999，
+// 与取整结果做精确比较会被误判为超过 2 位小数。
+func TestUpdatePaymentConfig_AcceptsFeeRatesWithInexactFloatRepresentation(t *testing.T) {
+	for _, rate := range []float64{0.1, 0.29, 1.15, 2.3, 4.35, 4.7, 8.7, 16.7, 33.33, 100} {
+		t.Run(strconv.FormatFloat(rate, 'f', -1, 64), func(t *testing.T) {
+			repo := &paymentConfigSettingRepoStub{}
+			svc := &PaymentConfigService{settingRepo: repo}
+			rechargeFeeRate, invoiceFeeRate := rate, rate
+
+			err := svc.UpdatePaymentConfig(context.Background(), UpdatePaymentConfigRequest{
+				RechargeFeeRate: &rechargeFeeRate,
+				InvoiceFeeRate:  &invoiceFeeRate,
+			})
+			if err != nil {
+				t.Fatalf("UpdatePaymentConfig returned error: %v", err)
+			}
+
+			want := strconv.FormatFloat(rate, 'f', 2, 64)
+			if got := repo.updates[SettingRechargeFeeRate]; got != want {
+				t.Fatalf("stored recharge fee rate = %q, want %q", got, want)
+			}
+			if got := repo.updates[SettingInvoiceFeeRate]; got != want {
+				t.Fatalf("stored invoice fee rate = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// TestUpdatePaymentConfig_RejectsFeeRatesWithMoreThanTwoDecimals 锁定两位小数的上限：
+// 放宽比较方式只是吸收浮点误差，第三位小数起仍然拒绝。
+func TestUpdatePaymentConfig_RejectsFeeRatesWithMoreThanTwoDecimals(t *testing.T) {
+	cases := []struct {
+		name   string
+		update func(rate float64) UpdatePaymentConfigRequest
+		reason string
+	}{
+		{
+			name: "recharge fee rate",
+			update: func(rate float64) UpdatePaymentConfigRequest {
+				return UpdatePaymentConfigRequest{RechargeFeeRate: &rate}
+			},
+			reason: "INVALID_RECHARGE_FEE_RATE",
+		},
+		{
+			name: "invoice fee rate",
+			update: func(rate float64) UpdatePaymentConfigRequest {
+				return UpdatePaymentConfigRequest{InvoiceFeeRate: &rate}
+			},
+			reason: "INVALID_INVOICE_FEE_RATE",
+		},
+	}
+	for _, tc := range cases {
+		for _, rate := range []float64{0.001, 0.005, 1.005, 8.705, 33.333} {
+			t.Run(tc.name+" "+strconv.FormatFloat(rate, 'f', -1, 64), func(t *testing.T) {
+				repo := &paymentConfigSettingRepoStub{}
+				svc := &PaymentConfigService{settingRepo: repo}
+
+				err := svc.UpdatePaymentConfig(context.Background(), tc.update(rate))
+				if err == nil {
+					t.Fatalf("expected rate %v to be rejected", rate)
+				}
+				var appErr *infraerrors.ApplicationError
+				if !errors.As(err, &appErr) || appErr.Reason != tc.reason {
+					t.Fatalf("error = %v, want reason %s", err, tc.reason)
+				}
+			})
+		}
 	}
 }
 
