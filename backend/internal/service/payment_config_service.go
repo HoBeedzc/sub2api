@@ -363,7 +363,7 @@ func (s *PaymentConfigService) UpdatePaymentConfig(ctx context.Context, req Upda
 			return infraerrors.BadRequest("INVALID_RECHARGE_FEE_RATE", "recharge fee rate must be between 0 and 100")
 		}
 		// Enforce max 2 decimal places
-		if math.Round(v*100) != v*100 {
+		if feeRateHasExcessPrecision(v) {
 			return infraerrors.BadRequest("INVALID_RECHARGE_FEE_RATE", "recharge fee rate allows at most 2 decimal places")
 		}
 	}
@@ -381,7 +381,7 @@ func (s *PaymentConfigService) UpdatePaymentConfig(ctx context.Context, req Upda
 		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 100 {
 			return infraerrors.BadRequest("INVALID_INVOICE_FEE_RATE", "invoice fee rate must be between 0 and 100")
 		}
-		if math.Round(v*100) != v*100 {
+		if feeRateHasExcessPrecision(v) {
 			return infraerrors.BadRequest("INVALID_INVOICE_FEE_RATE", "invoice fee rate allows at most 2 decimal places")
 		}
 	}
@@ -497,6 +497,18 @@ func formatPositiveFloat(v *float64) string {
 }
 
 const balanceRechargeMultiplierMaxDecimals = 6
+
+// feeRateMaxDecimals 是百分比费率（充值手续费率、开票费率）允许的小数位上限。
+const feeRateMaxDecimals = 2
+
+// feeRateHasExcessPrecision 判断百分比费率的小数位是否超过上限。不能拿 v*100 与
+// 取整结果做精确比较：8.7 这类合法值在 float64 里是 8.699999…，乘 100 得
+// 869.9999999999999，会被误判成超过 2 位小数。第三位小数在放大后至少相差 0.01，
+// 远大于浮点误差，容差 1e-9 不会放过真正超限的值。
+func feeRateHasExcessPrecision(v float64) bool {
+	scaled := v * math.Pow(10, feeRateMaxDecimals)
+	return math.Abs(scaled-math.Round(scaled)) > 1e-9
+}
 
 func balanceRechargeMultiplierHasExcessPrecision(v float64) bool {
 	scaled := v * math.Pow(10, balanceRechargeMultiplierMaxDecimals)

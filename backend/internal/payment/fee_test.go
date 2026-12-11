@@ -148,6 +148,14 @@ func TestCalculatePayAmountForCurrency(t *testing.T) {
 			currency: "CNY",
 			expected: "10.34",
 		},
+		{
+			// 8.7 在 float64 里是 8.699999…，按十进制取整才不会多收一分钱。
+			name:     "one decimal fee rate with inexact float representation is not rounded up",
+			amount:   100,
+			feeRate:  8.7,
+			currency: "CNY",
+			expected: "108.70",
+		},
 	}
 
 	for _, tt := range tests {
