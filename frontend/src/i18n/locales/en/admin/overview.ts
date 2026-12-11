@@ -428,7 +428,10 @@ export default {
       errors: {
         loadFailed: 'Failed to load affiliate records',
         AFFILIATE_QUOTA_INSUFFICIENT: 'Insufficient available affiliate quota',
-        AFFILIATE_WITHDRAW_AMOUNT_INVALID: 'Invalid withdrawal amount'
+        AFFILIATE_WITHDRAW_AMOUNT_INVALID: 'Invalid withdrawal amount',
+        AFFILIATE_REBATE_NOT_FOUND: 'Rebate record not found. Refresh and try again',
+        AFFILIATE_REBATE_ALREADY_REVOKED: 'This rebate has already been revoked',
+        AFFILIATE_REVOKE_REASON_TOO_LONG: 'Revoke reason cannot exceed 200 characters'
       },
       records: {
         search: 'Search',
@@ -444,6 +447,7 @@ export default {
         orderAmount: 'Top-up Amount',
         payAmount: 'Paid Amount',
         rebateAmount: 'Rebate Amount',
+        status: 'Status',
         paymentType: 'Payment Method',
         orderStatus: 'Order Status',
         transferAmount: 'Transfer Amount',
@@ -459,6 +463,25 @@ export default {
       outflowTypes: {
         transfer: 'To Balance',
         withdraw: 'Offline Withdrawal'
+      },
+      rebateStatus: {
+        active: 'Active',
+        revoked: 'Revoked'
+      },
+      revoke: {
+        button: 'Revoke Rebate',
+        title: 'Revoke Rebate',
+        deductAmount: 'Amount to Deduct',
+        unrecoveredHint: '{amount} of this rebate was already transferred to the balance or withdrawn and cannot be deducted from affiliate quota. Only the remainder is deducted; the user balance is not touched.',
+        reason: 'Reason',
+        reasonPlaceholder: 'Optional, e.g. invoice orders are not eligible for rebates',
+        reasonHint: 'Up to 200 characters. Shown in the rebate records and the order audit log',
+        warning: 'Once revoked, this rebate no longer counts toward the per-invitee cap, the invitee\'s total rebate, or the inviter\'s historical rebate. This cannot be undone.',
+        submit: 'Revoke',
+        submitting: 'Processing...',
+        success: 'Revoked rebate {amount}; {deducted} deducted from affiliate quota',
+        successPartial: 'Revoked rebate {amount}; {deducted} deducted from affiliate quota, {unrecovered} was already paid out and not recovered',
+        alreadyRevoked: 'This rebate was already revoked. The list has been refreshed'
       },
       withdraw: {
         button: 'Record Offline Withdrawal',

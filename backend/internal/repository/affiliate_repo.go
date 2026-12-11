@@ -4,8 +4,11 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
+	"strconv"
 	"strings"
 	"time"
 
@@ -38,13 +41,13 @@ JOIN users u ON u.id = ua.user_id
 LEFT JOIN (
     SELECT user_id, COUNT(DISTINCT source_user_id)::integer AS rebated_invitee_count
     FROM user_affiliate_ledger
-    WHERE action = 'accrue' AND source_user_id IS NOT NULL
+    WHERE action = 'accrue' AND source_user_id IS NOT NULL AND revoked_at IS NULL
     GROUP BY user_id
 ) rebated ON rebated.user_id = ua.user_id
 LEFT JOIN (
     SELECT user_id, COALESCE(SUM(amount), 0)::double precision AS matured_frozen_quota
     FROM user_affiliate_ledger
-    WHERE action = 'accrue' AND frozen_until IS NOT NULL AND frozen_until <= NOW()
+    WHERE action = 'accrue' AND frozen_until IS NOT NULL AND frozen_until <= NOW() AND revoked_at IS NULL
     GROUP BY user_id
 ) matured ON matured.user_id = ua.user_id
 WHERE ua.user_id = $1
@@ -162,10 +165,12 @@ VALUES ($1, 'accrue', $2, $3, $4, NOW(), NOW())`, inviterID, amount, inviteeUser
 	return applied, nil
 }
 
+// GetAccruedRebateFromInvitee 返回邀请人从该被邀请人身上累计获得的有效返利，
+// 已取消的返利不计入，单人返利上限随之恢复。
 func (r *affiliateRepository) GetAccruedRebateFromInvitee(ctx context.Context, inviterID, inviteeUserID int64) (float64, error) {
 	client := clientFromContext(ctx, r.client)
 	rows, err := client.QueryContext(ctx,
-		`SELECT COALESCE(SUM(amount), 0)::double precision FROM user_affiliate_ledger WHERE user_id = $1 AND source_user_id = $2 AND action = 'accrue'`,
+		`SELECT COALESCE(SUM(amount), 0)::double precision FROM user_affiliate_ledger WHERE user_id = $1 AND source_user_id = $2 AND action = 'accrue' AND revoked_at IS NULL`,
 		inviterID, inviteeUserID)
 	if err != nil {
 		return 0, fmt.Errorf("query accrued rebate from invitee: %w", err)
@@ -506,6 +511,267 @@ WHERE operation_id = $1`, operationID, userID, amount)
 	return result, nil
 }
 
+// RevokeAccrue 取消一笔返利入账。
+//
+// 先给流水打上取消标记（revoked_at）占住该行，再锁邀请人的返利档案：加锁顺序
+// 与解冻、转余额、线下提现一致（先流水行、后 user_affiliates 行），不会相互死锁。
+// 仍在冻结中的返利从冻结额度扣回，其余从可用额度扣回；对应额度不足时扣到 0 为止，
+// 差额作为未扣回金额返回，不动用户余额。返利来自订单时，同一事务内补一条
+// AFFILIATE_REBATE_REVOKED 订单审计。
+func (r *affiliateRepository) RevokeAccrue(ctx context.Context, ledgerID, revokedBy int64, reason string) (*service.AffiliateRevokeResult, error) {
+	if ledgerID <= 0 {
+		return nil, service.ErrAffiliateRebateNotFound
+	}
+
+	var result *service.AffiliateRevokeResult
+	err := r.withTx(ctx, func(txCtx context.Context, txClient *dbent.Client) error {
+		entry, err := claimAffiliateAccrueRevocation(txCtx, txClient, ledgerID, revokedBy, reason)
+		if err != nil {
+			return err
+		}
+		if entry == nil {
+			return rejectAffiliateAccrueRevocation(txCtx, txClient, ledgerID)
+		}
+
+		before, err := lockAffiliateQuotas(txCtx, txClient, entry.UserID)
+		if err != nil {
+			return err
+		}
+
+		// 额度是池化的：仍在冻结期的返利，金额必然还在冻结额度里；否则已进入
+		// 可用额度池，池内余额可能已被转余额或提现取走。
+		var pool float64
+		if before != nil {
+			pool = before.Available
+			if entry.Frozen {
+				pool = before.Frozen
+			}
+		}
+		deducted := entry.Amount
+		if pool < deducted {
+			deducted = math.Max(pool, 0)
+		}
+
+		after := &affiliateQuotaSnapshot{}
+		if before != nil {
+			*after = *before
+		}
+		if deducted > 0 {
+			after, err = deductRevokedAffiliateQuota(txCtx, txClient, entry.UserID, deducted, entry.Frozen)
+			if err != nil {
+				return err
+			}
+		}
+
+		if entry.Frozen {
+			// 冻结额度已随本次取消扣回，清掉 frozen_until，避免到期解冻时再转入可用额度。
+			if _, err = txClient.ExecContext(txCtx, `
+UPDATE user_affiliate_ledger
+SET frozen_until = NULL, updated_at = NOW()
+WHERE id = $1`, ledgerID); err != nil {
+				return fmt.Errorf("clear revoked affiliate rebate freeze: %w", err)
+			}
+		}
+
+		result = &service.AffiliateRevokeResult{
+			LedgerID:            ledgerID,
+			UserID:              entry.UserID,
+			Amount:              entry.Amount,
+			DeductedAmount:      deducted,
+			UnrecoveredAmount:   entry.Amount - deducted,
+			AvailableQuotaAfter: after.Available,
+			FrozenQuotaAfter:    after.Frozen,
+			HistoryQuotaAfter:   after.History,
+			RevokedAt:           entry.RevokedAt,
+		}
+
+		if entry.SourceOrderID != nil {
+			if err = insertAffiliateRebateRevokedAudit(txCtx, txClient, *entry.SourceOrderID, ledgerID, revokedBy, reason, result); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+// affiliateRevokeEntry 是返利流水被打上取消标记时读出的字段。
+type affiliateRevokeEntry struct {
+	UserID        int64
+	Amount        float64
+	SourceOrderID *int64
+	Frozen        bool
+	RevokedAt     time.Time
+}
+
+// claimAffiliateAccrueRevocation 给尚未取消的 accrue 流水打上取消标记并返回其字段；
+// 流水不存在、已取消或不是 accrue 时返回 nil。这里不改 frozen_until，RETURNING
+// 才读得到这笔返利当前是否仍在冻结额度里——该行已被本事务锁住，读出后不会再被
+// 并发解冻改动。
+func claimAffiliateAccrueRevocation(ctx context.Context, client affiliateQueryExecer, ledgerID, revokedBy int64, reason string) (*affiliateRevokeEntry, error) {
+	var reasonArg any
+	if reason != "" {
+		reasonArg = reason
+	}
+	rows, err := client.QueryContext(ctx, `
+UPDATE user_affiliate_ledger
+SET revoked_at = NOW(),
+    revoked_by = $2,
+    revoke_reason = $3,
+    updated_at = NOW()
+WHERE id = $1
+  AND action = 'accrue'
+  AND revoked_at IS NULL
+RETURNING user_id,
+          amount::double precision,
+          source_order_id,
+          frozen_until IS NOT NULL AS frozen,
+          revoked_at`, ledgerID, revokedBy, reasonArg)
+	if err != nil {
+		return nil, fmt.Errorf("claim affiliate accrue revocation: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return nil, fmt.Errorf("claim affiliate accrue revocation: %w", err)
+		}
+		return nil, nil
+	}
+	var entry affiliateRevokeEntry
+	var sourceOrderID sql.NullInt64
+	if err := rows.Scan(&entry.UserID, &entry.Amount, &sourceOrderID, &entry.Frozen, &entry.RevokedAt); err != nil {
+		return nil, err
+	}
+	entry.SourceOrderID = nullableInt64Ptr(sourceOrderID)
+	return &entry, rows.Close()
+}
+
+// rejectAffiliateAccrueRevocation 在抢占取消标记失败后判定原因：流水不存在或不是
+// accrue 返回 ErrAffiliateRebateNotFound；已取消（含被并发请求抢先取消）返回
+// ErrAffiliateRebateAlreadyRevoked。
+func rejectAffiliateAccrueRevocation(ctx context.Context, client affiliateQueryExecer, ledgerID int64) error {
+	rows, err := client.QueryContext(ctx, `
+SELECT action, revoked_at IS NOT NULL
+FROM user_affiliate_ledger
+WHERE id = $1`, ledgerID)
+	if err != nil {
+		return fmt.Errorf("query affiliate accrue revocation: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("query affiliate accrue revocation: %w", err)
+		}
+		return service.ErrAffiliateRebateNotFound
+	}
+	var action string
+	var revoked bool
+	if err := rows.Scan(&action, &revoked); err != nil {
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if action != "accrue" {
+		return service.ErrAffiliateRebateNotFound
+	}
+	return service.ErrAffiliateRebateAlreadyRevoked
+}
+
+// affiliateQuotaSnapshot 是 user_affiliates 上的三个返利额度。
+type affiliateQuotaSnapshot struct {
+	Available float64
+	Frozen    float64
+	History   float64
+}
+
+// lockAffiliateQuotas 读取并锁定用户的返利档案行；用户没有返利档案时返回 nil。
+func lockAffiliateQuotas(ctx context.Context, client affiliateQueryExecer, userID int64) (*affiliateQuotaSnapshot, error) {
+	rows, err := client.QueryContext(ctx, `
+SELECT aff_quota::double precision,
+       aff_frozen_quota::double precision,
+       aff_history_quota::double precision
+FROM user_affiliates
+WHERE user_id = $1
+FOR UPDATE`, userID)
+	if err != nil {
+		return nil, fmt.Errorf("lock affiliate quotas: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return nil, fmt.Errorf("lock affiliate quotas: %w", err)
+		}
+		return nil, nil
+	}
+	var snapshot affiliateQuotaSnapshot
+	if err := rows.Scan(&snapshot.Available, &snapshot.Frozen, &snapshot.History); err != nil {
+		return nil, err
+	}
+	return &snapshot, rows.Close()
+}
+
+// deductRevokedAffiliateQuota 从冻结或可用额度里扣掉已取消返利的可扣回金额，并等额
+// 下调历史返利；返回扣减后的额度。调用方已锁定档案行，额度不会在读写之间变化。
+func deductRevokedAffiliateQuota(ctx context.Context, client affiliateQueryExecer, userID int64, amount float64, frozen bool) (*affiliateQuotaSnapshot, error) {
+	quotaColumn := "aff_quota"
+	if frozen {
+		quotaColumn = "aff_frozen_quota"
+	}
+	rows, err := client.QueryContext(ctx, fmt.Sprintf(`
+UPDATE user_affiliates
+SET %[1]s = GREATEST(%[1]s - $1, 0),
+    aff_history_quota = GREATEST(aff_history_quota - $1, 0),
+    updated_at = NOW()
+WHERE user_id = $2
+RETURNING aff_quota::double precision,
+          aff_frozen_quota::double precision,
+          aff_history_quota::double precision`, quotaColumn), amount, userID)
+	if err != nil {
+		return nil, fmt.Errorf("deduct revoked affiliate quota: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return nil, fmt.Errorf("deduct revoked affiliate quota: %w", err)
+		}
+		// 扣减前已锁定档案行，走到这里说明用户没有返利档案，无可扣回额度。
+		return &affiliateQuotaSnapshot{}, nil
+	}
+	var snapshot affiliateQuotaSnapshot
+	if err := rows.Scan(&snapshot.Available, &snapshot.Frozen, &snapshot.History); err != nil {
+		return nil, err
+	}
+	return &snapshot, rows.Close()
+}
+
+// insertAffiliateRebateRevokedAudit 给返利的来源订单记一条取消审计。订单来源的
+// 返利正常只有一笔；同一订单出现第二条时审计已存在，不重复记录。
+func insertAffiliateRebateRevokedAudit(ctx context.Context, client affiliateQueryExecer, orderID, ledgerID, revokedBy int64, reason string, result *service.AffiliateRevokeResult) error {
+	detail, _ := json.Marshal(map[string]any{
+		"ledgerId":          ledgerID,
+		"rebateAmount":      result.Amount,
+		"deductedAmount":    result.DeductedAmount,
+		"unrecoveredAmount": result.UnrecoveredAmount,
+		"revokedBy":         revokedBy,
+		"reason":            reason,
+	})
+	if _, err := client.ExecContext(ctx, `
+INSERT INTO payment_audit_logs (order_id, action, detail, operator, created_at)
+VALUES ($1::text, 'AFFILIATE_REBATE_REVOKED', $2::text, 'admin', NOW())
+ON CONFLICT (order_id, action) DO NOTHING`, strconv.FormatInt(orderID, 10), string(detail)); err != nil {
+		return fmt.Errorf("insert affiliate rebate revoked audit: %w", err)
+	}
+	return nil
+}
+
 func (r *affiliateRepository) ListInvitees(ctx context.Context, inviterID int64, limit int) ([]service.AffiliateInvitee, error) {
 	if limit <= 0 {
 		limit = 100
@@ -523,6 +789,7 @@ LEFT JOIN user_affiliate_ledger ual
        ON ual.user_id = $1
       AND ual.source_user_id = ua.user_id
       AND ual.action = 'accrue'
+      AND ual.revoked_at IS NULL
 WHERE ua.inviter_id = $1
 GROUP BY ua.user_id, u.email, u.username, ua.created_at
 ORDER BY ua.created_at DESC
@@ -592,6 +859,7 @@ LEFT JOIN user_affiliate_ledger ual
        ON ual.user_id = ua.inviter_id
       AND ual.source_user_id = ua.user_id
       AND ual.action = 'accrue'
+      AND ual.revoked_at IS NULL
 `+where+`
 GROUP BY ua.inviter_id, inviter.email, inviter.username, ua.user_id, invitee.email, invitee.username, inviter_aff.aff_code, ua.created_at
 `+orderBy+`
@@ -631,13 +899,15 @@ func (r *affiliateRepository) ListAffiliateRebateRecords(ctx context.Context, fi
 		"inviter.email", "inviter.username", "invitee.email", "invitee.username",
 		"po.id::text", "po.out_trade_no", "po.payment_type", "po.status",
 	})
-	// 返利记录列出全部 accrue 流水：非订单来源的流水没有订单，被邀请人账号
-	// 删除后 source_user_id 为 NULL，这两类行都保留。
+	// 返利记录列出全部 accrue 流水（含已取消的）：非订单来源的流水没有订单，
+	// 被邀请人账号删除后 source_user_id 为 NULL，这两类行都保留。
+	// inviter_aff 取邀请人当前的返利额度，用来给出这笔返利现在还能扣回多少。
 	baseJoin := `
 FROM user_affiliate_ledger ual
 JOIN users inviter ON inviter.id = ual.user_id
 LEFT JOIN users invitee ON invitee.id = ual.source_user_id
 LEFT JOIN payment_orders po ON po.id = ual.source_order_id
+LEFT JOIN user_affiliates inviter_aff ON inviter_aff.user_id = ual.user_id
 WHERE ual.action = 'accrue'`
 	if where != "" {
 		where = strings.Replace(where, "WHERE ", " AND ", 1)
@@ -657,11 +927,13 @@ WHERE ual.action = 'accrue'`
 		"rebate_amount": "ual.amount",
 		"payment_type":  "po.payment_type",
 		"order_status":  "po.status",
+		"status":        "ual.revoked_at",
 		"created_at":    "ual.created_at",
 	}, "ual.created_at")
 	args = append(args, filter.PageSize, (filter.Page-1)*filter.PageSize)
 	rows, err := client.QueryContext(ctx, `
-SELECT po.id,
+SELECT ual.id,
+       po.id,
        COALESCE(po.out_trade_no, ''),
        ual.user_id,
        COALESCE(inviter.email, ''),
@@ -674,7 +946,21 @@ SELECT po.id,
        ual.amount::double precision,
        COALESCE(po.payment_type, ''),
        COALESCE(po.status, ''),
-       ual.created_at
+       ual.created_at,
+       ual.revoked_at,
+       ual.revoked_by,
+       ual.revoke_reason,
+       ual.frozen_until IS NOT NULL AS frozen,
+       (CASE
+            WHEN ual.revoked_at IS NOT NULL THEN NULL
+            ELSE LEAST(
+                CASE WHEN ual.frozen_until IS NOT NULL
+                     THEN COALESCE(inviter_aff.aff_frozen_quota, 0)
+                     ELSE COALESCE(inviter_aff.aff_quota, 0)
+                END,
+                ual.amount
+            )
+        END)::double precision AS revocable_amount
 `+baseJoin+where+`
 `+orderBy+`
 LIMIT $`+fmt.Sprint(len(args)-1)+` OFFSET $`+fmt.Sprint(len(args)), args...)
@@ -690,7 +976,12 @@ LIMIT $`+fmt.Sprint(len(args)-1)+` OFFSET $`+fmt.Sprint(len(args)), args...)
 		var inviteeID sql.NullInt64
 		var orderAmount sql.NullFloat64
 		var payAmount sql.NullFloat64
+		var revokedAt sql.NullTime
+		var revokedBy sql.NullInt64
+		var revokeReason sql.NullString
+		var revocableAmount sql.NullFloat64
 		if err := rows.Scan(
+			&item.LedgerID,
 			&orderID,
 			&item.OutTradeNo,
 			&item.InviterID,
@@ -705,6 +996,11 @@ LIMIT $`+fmt.Sprint(len(args)-1)+` OFFSET $`+fmt.Sprint(len(args)), args...)
 			&item.PaymentType,
 			&item.OrderStatus,
 			&item.CreatedAt,
+			&revokedAt,
+			&revokedBy,
+			&revokeReason,
+			&item.Frozen,
+			&revocableAmount,
 		); err != nil {
 			return nil, 0, err
 		}
@@ -712,6 +1008,10 @@ LIMIT $`+fmt.Sprint(len(args)-1)+` OFFSET $`+fmt.Sprint(len(args)), args...)
 		item.InviteeID = nullableInt64Ptr(inviteeID)
 		item.OrderAmount = nullableFloat64Ptr(orderAmount)
 		item.PayAmount = nullableFloat64Ptr(payAmount)
+		item.RevokedAt = nullableTimePtr(revokedAt)
+		item.RevokedBy = nullableInt64Ptr(revokedBy)
+		item.RevokeReason = nullableStringPtr(revokeReason)
+		item.RevocableAmount = nullableFloat64Ptr(revocableAmount)
 		items = append(items, item)
 	}
 	if err := rows.Err(); err != nil {
@@ -1140,6 +1440,21 @@ func nullableInt64Ptr(v sql.NullInt64) *int64 {
 		return nil
 	}
 	return &v.Int64
+}
+
+func nullableStringPtr(v sql.NullString) *string {
+	if !v.Valid {
+		return nil
+	}
+	return &v.String
+}
+
+func nullableTimePtr(v sql.NullTime) *time.Time {
+	if !v.Valid {
+		return nil
+	}
+	t := v.Time
+	return &t
 }
 
 func generateAffiliateCode() (string, error) {

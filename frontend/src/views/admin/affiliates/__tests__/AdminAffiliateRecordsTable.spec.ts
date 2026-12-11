@@ -53,6 +53,13 @@ const WithdrawDialogStub = {
   template: '<div data-test="withdraw-dialog" :data-show="String(show)" />',
 }
 
+const RevokeDialogStub = {
+  name: 'AffiliateRebateRevokeDialog',
+  props: ['show', 'record'],
+  emits: ['close', 'success'],
+  template: '<div data-test="revoke-dialog" :data-show="String(show)" :data-ledger="record ? String(record.ledger_id) : \'\'" />',
+}
+
 function mountTable(type: 'invites' | 'rebates' | 'transfers') {
   return mount(AdminAffiliateRecordsTable, {
     props: { type },
@@ -66,6 +73,7 @@ function mountTable(type: 'invites' | 'rebates' | 'transfers') {
         OrderStatusBadge: true,
         BaseDialog: true,
         AffiliateOfflineWithdrawDialog: WithdrawDialogStub,
+        AffiliateRebateRevokeDialog: RevokeDialogStub,
       },
     },
   })
@@ -175,5 +183,86 @@ describe('AdminAffiliateRecordsTable', () => {
     expect(wrapper.get('[data-test="withdraw-dialog"]').attributes('data-show')).toBe('false')
     expect(listTransferRecords).toHaveBeenCalledTimes(2)
     expect(listTransferRecords.mock.calls[1][0]).toMatchObject({ page: 1 })
+  })
+
+  function rebateRecord(overrides: Record<string, unknown>) {
+    return {
+      ledger_id: 31,
+      order_id: 5,
+      out_trade_no: 'sub2_rebate',
+      inviter_id: 1,
+      inviter_email: 'inviter@example.com',
+      inviter_username: 'inviter',
+      invitee_id: 2,
+      invitee_email: 'invitee@example.com',
+      invitee_username: 'invitee',
+      order_amount: 100,
+      pay_amount: 106,
+      rebate_amount: 20,
+      payment_type: 'alipay',
+      order_status: 'COMPLETED',
+      created_at: '2026-12-10T08:00:00Z',
+      revoked_at: null,
+      revoked_by: null,
+      revoke_reason: null,
+      frozen: false,
+      revocable_amount: 20,
+      ...overrides,
+    }
+  }
+
+  it('lists active rebates as revocable and revoked ones without the revoke action', async () => {
+    listRebateRecords.mockResolvedValue(page([
+      rebateRecord({ ledger_id: 31, revoked_at: '2026-12-11T08:00:00Z', revoked_by: 7, revoke_reason: '开票订单', revocable_amount: null }),
+      rebateRecord({ ledger_id: 30, revocable_amount: 8 }),
+    ]))
+
+    const wrapper = mountTable('rebates')
+    await flushPromises()
+
+    const revokedRow = wrapper.get('[data-test="row-0"]')
+    expect(revokedRow.get('[data-test="cell-status"]').text()).toBe('admin.affiliates.rebateStatus.revoked')
+    expect(revokedRow.get('[data-test="affiliate-rebate-amount-revoked"]').text()).toBe('$20.00')
+    expect(revokedRow.find('[data-test="affiliate-revoke-open"]').exists()).toBe(false)
+
+    const activeRow = wrapper.get('[data-test="row-1"]')
+    expect(activeRow.get('[data-test="cell-status"]').text()).toBe('admin.affiliates.rebateStatus.active')
+    expect(activeRow.find('[data-test="affiliate-rebate-amount-revoked"]').exists()).toBe(false)
+    expect(activeRow.get('[data-test="cell-rebate_amount"]').text()).toBe('$20.00')
+    expect(activeRow.get('[data-test="affiliate-revoke-open"]').text()).toBe('admin.affiliates.revoke.button')
+  })
+
+  it('opens the revoke dialog for the clicked rebate and reloads the first page after revoking', async () => {
+    listRebateRecords.mockResolvedValue(page([
+      rebateRecord({ ledger_id: 31 }),
+      rebateRecord({ ledger_id: 30 }),
+    ]))
+
+    const wrapper = mountTable('rebates')
+    await flushPromises()
+    expect(listRebateRecords).toHaveBeenCalledTimes(1)
+
+    await wrapper.get('[data-test="row-1"] [data-test="affiliate-revoke-open"]').trigger('click')
+
+    const dialog = wrapper.get('[data-test="revoke-dialog"]')
+    expect(dialog.attributes('data-show')).toBe('true')
+    expect(dialog.attributes('data-ledger')).toBe('30')
+
+    wrapper.findComponent(RevokeDialogStub).vm.$emit('success', null)
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="revoke-dialog"]').exists()).toBe(false)
+    expect(listRebateRecords).toHaveBeenCalledTimes(2)
+    expect(listRebateRecords.mock.calls[1][0]).toMatchObject({ page: 1 })
+  })
+
+  it('sorts by status through the shared sort state', async () => {
+    listRebateRecords.mockResolvedValue(page([]))
+    localStorage.setItem('admin-affiliate-rebates-table-sort', JSON.stringify({ key: 'status', order: 'desc' }))
+
+    mountTable('rebates')
+    await flushPromises()
+
+    expect(listRebateRecords.mock.calls[0][0]).toMatchObject({ sort_by: 'status', sort_order: 'desc' })
   })
 })

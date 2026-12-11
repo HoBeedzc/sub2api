@@ -48,6 +48,33 @@ func TestSanitizeAdminPaymentOrderForResponseAddsCurrency(t *testing.T) {
 	}
 }
 
+func TestSanitizeAdminPaymentOrderForResponseExposesInvoiceRequested(t *testing.T) {
+	now := time.Now()
+	order := &dbent.PaymentOrder{
+		ID:               1,
+		UserID:           2,
+		Amount:           100,
+		PayAmount:        106,
+		FeeRate:          6,
+		OutTradeNo:       "sub2_202606250002",
+		PaymentType:      "alipay",
+		OrderType:        "balance",
+		Status:           "COMPLETED",
+		InvoiceRequested: true,
+		ExpiresAt:        now,
+		CreatedAt:        now,
+		UpdatedAt:        now,
+	}
+
+	body, err := json.Marshal(sanitizeAdminPaymentOrderForResponse(order))
+	if err != nil {
+		t.Fatalf("marshal sanitized order: %v", err)
+	}
+	if !strings.Contains(string(body), `"invoice_requested":true`) {
+		t.Fatalf("expected invoice_requested to be exposed, got %s", string(body))
+	}
+}
+
 func TestAdminSubscriptionPlansForResponseIncludesCompositeGroupInfo(t *testing.T) {
 	weekly := 25.0
 	now := time.Now()

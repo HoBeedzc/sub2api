@@ -30277,6 +30277,7 @@ type PaymentOrderMutation struct {
 	addfee_rate              *float64
 	bonus_amount             *float64
 	addbonus_amount          *float64
+	invoice_requested        *bool
 	recharge_code            *string
 	out_trade_no             *string
 	payment_type             *string
@@ -30798,6 +30799,42 @@ func (m *PaymentOrderMutation) AddedBonusAmount() (r float64, exists bool) {
 func (m *PaymentOrderMutation) ResetBonusAmount() {
 	m.bonus_amount = nil
 	m.addbonus_amount = nil
+}
+
+// SetInvoiceRequested sets the "invoice_requested" field.
+func (m *PaymentOrderMutation) SetInvoiceRequested(b bool) {
+	m.invoice_requested = &b
+}
+
+// InvoiceRequested returns the value of the "invoice_requested" field in the mutation.
+func (m *PaymentOrderMutation) InvoiceRequested() (r bool, exists bool) {
+	v := m.invoice_requested
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldInvoiceRequested returns the old "invoice_requested" field's value of the PaymentOrder entity.
+// If the PaymentOrder object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PaymentOrderMutation) OldInvoiceRequested(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldInvoiceRequested is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldInvoiceRequested requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldInvoiceRequested: %w", err)
+	}
+	return oldValue.InvoiceRequested, nil
+}
+
+// ResetInvoiceRequested resets all changes to the "invoice_requested" field.
+func (m *PaymentOrderMutation) ResetInvoiceRequested() {
+	m.invoice_requested = nil
 }
 
 // SetRechargeCode sets the "recharge_code" field.
@@ -32343,7 +32380,7 @@ func (m *PaymentOrderMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *PaymentOrderMutation) Fields() []string {
-	fields := make([]string, 0, 40)
+	fields := make([]string, 0, 41)
 	if m.user != nil {
 		fields = append(fields, paymentorder.FieldUserID)
 	}
@@ -32367,6 +32404,9 @@ func (m *PaymentOrderMutation) Fields() []string {
 	}
 	if m.bonus_amount != nil {
 		fields = append(fields, paymentorder.FieldBonusAmount)
+	}
+	if m.invoice_requested != nil {
+		fields = append(fields, paymentorder.FieldInvoiceRequested)
 	}
 	if m.recharge_code != nil {
 		fields = append(fields, paymentorder.FieldRechargeCode)
@@ -32488,6 +32528,8 @@ func (m *PaymentOrderMutation) Field(name string) (ent.Value, bool) {
 		return m.FeeRate()
 	case paymentorder.FieldBonusAmount:
 		return m.BonusAmount()
+	case paymentorder.FieldInvoiceRequested:
+		return m.InvoiceRequested()
 	case paymentorder.FieldRechargeCode:
 		return m.RechargeCode()
 	case paymentorder.FieldOutTradeNo:
@@ -32577,6 +32619,8 @@ func (m *PaymentOrderMutation) OldField(ctx context.Context, name string) (ent.V
 		return m.OldFeeRate(ctx)
 	case paymentorder.FieldBonusAmount:
 		return m.OldBonusAmount(ctx)
+	case paymentorder.FieldInvoiceRequested:
+		return m.OldInvoiceRequested(ctx)
 	case paymentorder.FieldRechargeCode:
 		return m.OldRechargeCode(ctx)
 	case paymentorder.FieldOutTradeNo:
@@ -32705,6 +32749,13 @@ func (m *PaymentOrderMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetBonusAmount(v)
+		return nil
+	case paymentorder.FieldInvoiceRequested:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetInvoiceRequested(v)
 		return nil
 	case paymentorder.FieldRechargeCode:
 		v, ok := value.(string)
@@ -33224,6 +33275,9 @@ func (m *PaymentOrderMutation) ResetField(name string) error {
 		return nil
 	case paymentorder.FieldBonusAmount:
 		m.ResetBonusAmount()
+		return nil
+	case paymentorder.FieldInvoiceRequested:
+		m.ResetInvoiceRequested()
 		return nil
 	case paymentorder.FieldRechargeCode:
 		m.ResetRechargeCode()
