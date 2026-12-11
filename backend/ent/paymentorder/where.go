@@ -95,6 +95,11 @@ func BonusAmount(v float64) predicate.PaymentOrder {
 	return predicate.PaymentOrder(sql.FieldEQ(FieldBonusAmount, v))
 }
 
+// InvoiceRequested applies equality check predicate on the "invoice_requested" field. It's identical to InvoiceRequestedEQ.
+func InvoiceRequested(v bool) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldEQ(FieldInvoiceRequested, v))
+}
+
 // RechargeCode applies equality check predicate on the "recharge_code" field. It's identical to RechargeCodeEQ.
 func RechargeCode(v string) predicate.PaymentOrder {
 	return predicate.PaymentOrder(sql.FieldEQ(FieldRechargeCode, v))
@@ -633,6 +638,16 @@ func BonusAmountLT(v float64) predicate.PaymentOrder {
 // BonusAmountLTE applies the LTE predicate on the "bonus_amount" field.
 func BonusAmountLTE(v float64) predicate.PaymentOrder {
 	return predicate.PaymentOrder(sql.FieldLTE(FieldBonusAmount, v))
+}
+
+// InvoiceRequestedEQ applies the EQ predicate on the "invoice_requested" field.
+func InvoiceRequestedEQ(v bool) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldEQ(FieldInvoiceRequested, v))
+}
+
+// InvoiceRequestedNEQ applies the NEQ predicate on the "invoice_requested" field.
+func InvoiceRequestedNEQ(v bool) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldNEQ(FieldInvoiceRequested, v))
 }
 
 // RechargeCodeEQ applies the EQ predicate on the "recharge_code" field.

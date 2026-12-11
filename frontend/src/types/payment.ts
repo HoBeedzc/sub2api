@@ -108,6 +108,8 @@ export interface PaymentOrder {
   fee_rate: number
   /** 充值赠送额度（USD），已计入 amount */
   bonus_amount?: number
+  /** 用户下单时勾选开票；仅管理端订单接口返回。开票订单不产生邀请返利 */
+  invoice_requested?: boolean
   payment_type: string
   payment_method_name?: string
   out_trade_no: string

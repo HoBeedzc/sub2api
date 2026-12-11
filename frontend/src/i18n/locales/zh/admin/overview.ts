@@ -428,7 +428,10 @@ export default {
       errors: {
         loadFailed: '加载邀请返利记录失败',
         AFFILIATE_QUOTA_INSUFFICIENT: '可提取返利额度不足',
-        AFFILIATE_WITHDRAW_AMOUNT_INVALID: '提现金额无效'
+        AFFILIATE_WITHDRAW_AMOUNT_INVALID: '提现金额无效',
+        AFFILIATE_REBATE_NOT_FOUND: '返利记录不存在，请刷新后重试',
+        AFFILIATE_REBATE_ALREADY_REVOKED: '该返利已取消',
+        AFFILIATE_REVOKE_REASON_TOO_LONG: '取消原因不能超过 200 字'
       },
       records: {
         search: '搜索',
@@ -444,6 +447,7 @@ export default {
         orderAmount: '充值金额',
         payAmount: '支付金额',
         rebateAmount: '返利金额',
+        status: '状态',
         paymentType: '支付方式',
         orderStatus: '订单状态',
         transferAmount: '提取金额',
@@ -459,6 +463,25 @@ export default {
       outflowTypes: {
         transfer: '转入余额',
         withdraw: '线下提现'
+      },
+      rebateStatus: {
+        active: '有效',
+        revoked: '已取消'
+      },
+      revoke: {
+        button: '取消返利',
+        title: '取消返利',
+        deductAmount: '本次扣回',
+        unrecoveredHint: '这笔返利中有 {amount} 已转入余额或已提现，无法从返利额度扣回。取消后只扣回剩余部分，不会扣用户余额。',
+        reason: '取消原因',
+        reasonPlaceholder: '选填，例如：开票订单不参与返利',
+        reasonHint: '最多 200 字，会显示在返利记录和订单审计日志里',
+        warning: '取消后，这笔返利不再计入单人返利上限、被邀请人累计返利和邀请人历史返利，且无法恢复。',
+        submit: '确认取消',
+        submitting: '处理中...',
+        success: '已取消返利 {amount}，从返利额度扣回 {deducted}',
+        successPartial: '已取消返利 {amount}，从返利额度扣回 {deducted}，{unrecovered} 已转出未扣回',
+        alreadyRevoked: '这笔返利已取消，列表已刷新'
       },
       withdraw: {
         button: '登记线下提现',

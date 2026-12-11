@@ -49,9 +49,10 @@ export interface AffiliateInviteRecord {
 /**
  * One rebate accrual. Non-order sources (redeem codes, admin recharges) carry no
  * order, so order fields are null; invitee_id is null when the invitee account
- * was deleted.
+ * was deleted. Revoked accruals stay listed with revoked_at set.
  */
 export interface AffiliateRebateRecord {
+  ledger_id: number
   order_id: number | null
   out_trade_no: string
   inviter_id: number
@@ -66,6 +67,33 @@ export interface AffiliateRebateRecord {
   payment_type: string
   order_status: string
   created_at: string
+  /** When the admin revoked this rebate; null while it is still in effect. */
+  revoked_at?: string | null
+  revoked_by?: number | null
+  revoke_reason?: string | null
+  /** True while the rebate is still inside its freeze period. */
+  frozen?: boolean
+  /** What can still be deducted from the inviter's affiliate quota; null once revoked. */
+  revocable_amount?: number | null
+}
+
+export interface RevokeAffiliateRebateRequest {
+  /** Optional reason, shown in the rebate records and the order audit log. */
+  reason?: string
+}
+
+export interface AffiliateRevokeResult {
+  ledger_id: number
+  user_id: number
+  amount: number
+  /** Deducted from the inviter's affiliate quota. */
+  deducted_amount: number
+  /** Already transferred to balance or withdrawn, so not deducted; the user balance is not touched. */
+  unrecovered_amount: number
+  available_quota_after: number
+  frozen_quota_after: number
+  history_quota_after: number
+  revoked_at: string
 }
 
 /** transfer = user moved quota into balance; withdraw = admin-recorded offline withdrawal. */
@@ -266,6 +294,22 @@ export async function withdrawUserQuota(
   }
 }
 
+/**
+ * Revokes one rebate accrual and deducts it from the inviter's affiliate quota.
+ * A rebate already transferred to balance or withdrawn cannot be deducted from
+ * quota: that part comes back as `unrecovered_amount`.
+ */
+export async function revokeRebate(
+  ledgerId: number,
+  payload: RevokeAffiliateRebateRequest = {},
+): Promise<AffiliateRevokeResult> {
+  const { data } = await apiClient.post<AffiliateRevokeResult>(
+    `/admin/affiliates/rebates/${ledgerId}/revoke`,
+    payload,
+  )
+  return data
+}
+
 export const affiliatesAPI = {
   listUsers,
   lookupUsers,
@@ -277,6 +321,7 @@ export const affiliatesAPI = {
   listTransferRecords,
   getUserOverview,
   withdrawUserQuota,
+  revokeRebate,
 }
 
 export default affiliatesAPI

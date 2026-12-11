@@ -154,6 +154,10 @@ func (r *paymentFulfillmentAffiliateRepoStub) WithdrawQuota(context.Context, int
 	panic("unexpected WithdrawQuota call")
 }
 
+func (r *paymentFulfillmentAffiliateRepoStub) RevokeAccrue(context.Context, int64, int64, string) (*AffiliateRevokeResult, error) {
+	panic("unexpected RevokeAccrue call")
+}
+
 func (r *paymentFulfillmentAffiliateRepoStub) ListInvitees(context.Context, int64, int) ([]AffiliateInvitee, error) {
 	panic("unexpected ListInvitees call")
 }
@@ -1202,6 +1206,84 @@ func TestExecuteSubscriptionFulfillmentAppliesAffiliateRebate(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, applied.Detail, `"baseAmount":9.99`)
 	require.Contains(t, applied.Detail, `"rebateAmount":1.4985`)
+}
+
+// TestExecuteFulfillmentSkipsAffiliateRebateForInvoiceOrder 验证开票订单不产生邀请
+// 返利：余额充值与订阅两种履约都不调用返利入账，并落下 SKIPPED 审计，重试履约时
+// 凭这条审计不再补发。
+func TestExecuteFulfillmentSkipsAffiliateRebateForInvoiceOrder(t *testing.T) {
+	for _, orderType := range []string{payment.OrderTypeBalance, payment.OrderTypeSubscription} {
+		t.Run(orderType, func(t *testing.T) {
+			ctx := context.Background()
+			client := newPaymentConfigServiceTestClient(t)
+			ensurePaymentAuditOrderActionUniqueIndex(t, ctx, client)
+			order := createPaymentFulfillmentSubscriptionOrder(t, ctx, client, OrderStatusPaid, time.Now())
+			update := client.PaymentOrder.UpdateOneID(order.ID).SetInvoiceRequested(true)
+			if orderType == payment.OrderTypeBalance {
+				update = update.SetOrderType(payment.OrderTypeBalance).ClearPlanID().ClearSubscriptionGroupID().ClearSubscriptionDays()
+			}
+			order, err := update.Save(ctx)
+			require.NoError(t, err)
+
+			inviterID := int64(9001)
+			affiliateRepo := &paymentFulfillmentAffiliateRepoStub{
+				inviteeSummary: &AffiliateSummary{
+					UserID:    order.UserID,
+					AffCode:   "INVITEE",
+					InviterID: &inviterID,
+					CreatedAt: time.Now().Add(-24 * time.Hour),
+				},
+				inviterSummary: &AffiliateSummary{
+					UserID:    inviterID,
+					AffCode:   "INVITER",
+					CreatedAt: time.Now().Add(-48 * time.Hour),
+				},
+			}
+			// 返利开关打开、比例与有效期均满足：只有开票标记能让这笔返利不产生。
+			settingSvc := NewSettingService(&paymentFulfillmentSettingRepoStub{values: map[string]string{
+				SettingKeyAffiliateEnabled:           "true",
+				SettingKeyAffiliateRebateRate:        "15",
+				SettingKeyAffiliateRebateFreezeHours: "0",
+			}}, nil)
+			svc := &PaymentService{
+				entClient:        client,
+				affiliateService: NewAffiliateService(affiliateRepo, settingSvc, nil, nil),
+			}
+
+			if orderType == payment.OrderTypeBalance {
+				redeemRepo := &paymentFulfillmentRedeemRepo{}
+				userRepo := &mockUserRepo{getByIDUser: &User{ID: order.UserID, Balance: 0}}
+				userRepo.updateBalanceFn = func(_ context.Context, _ int64, _ float64) error { return nil }
+				svc.redeemService = NewRedeemService(redeemRepo, userRepo, nil, &paymentFulfillmentRedeemCacheStub{}, nil, client, nil, nil)
+				svc.userRepo = userRepo
+				err = svc.ExecuteBalanceFulfillment(ctx, order.ID)
+			} else {
+				groupRepo := &subscriptionGroupRepoStub{group: &Group{ID: 7, Status: payment.EntityStatusActive, SubscriptionType: SubscriptionTypeSubscription}}
+				svc.groupRepo = groupRepo
+				svc.subscriptionSvc = NewSubscriptionService(groupRepo, newSubscriptionUserSubRepoStub(), nil, nil, nil)
+				err = svc.ExecuteSubscriptionFulfillment(ctx, order.ID)
+			}
+			require.NoError(t, err)
+
+			reloaded, err := client.PaymentOrder.Get(ctx, order.ID)
+			require.NoError(t, err)
+			require.Equal(t, OrderStatusCompleted, reloaded.Status)
+			require.Empty(t, affiliateRepo.accrueCalls)
+
+			skipped, err := client.PaymentAuditLog.Query().
+				Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10)), paymentauditlog.ActionEQ("AFFILIATE_REBATE_SKIPPED")).
+				Only(ctx)
+			require.NoError(t, err)
+			require.Contains(t, skipped.Detail, `"baseAmount":80`)
+			require.Contains(t, skipped.Detail, `"reason":"invoice requested"`)
+
+			applied, err := client.PaymentAuditLog.Query().
+				Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10)), paymentauditlog.ActionEQ("AFFILIATE_REBATE_APPLIED")).
+				Count(ctx)
+			require.NoError(t, err)
+			require.Zero(t, applied)
+		})
+	}
 }
 
 func TestExecuteSubscriptionFulfillmentDoesNotDuplicateWorkAfterLegacySuccessAudit(t *testing.T) {
