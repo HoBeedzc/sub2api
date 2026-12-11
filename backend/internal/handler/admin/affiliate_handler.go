@@ -7,6 +7,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
+	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
 	"github.com/gin-gonic/gin"
@@ -233,6 +234,42 @@ func (h *AffiliateHandler) WithdrawQuota(c *gin.Context) {
 	}
 	if result != nil && result.Replayed {
 		c.Header("X-Idempotency-Replayed", "true")
+	}
+	response.Success(c, result)
+}
+
+// RevokeRebateRequest 是取消返利的请求体。Reason 是选填的取消原因。
+type RevokeRebateRequest struct {
+	Reason string `json:"reason"`
+}
+
+// RevokeRebate 取消一笔返利入账，并从邀请人的返利额度里扣回。已转入余额或已提现、
+// 额度不足以扣回的部分不动用户余额，随结果一并返回。同一条返利重复取消返回 409。
+// POST /api/v1/admin/affiliates/rebates/:id/revoke
+func (h *AffiliateHandler) RevokeRebate(c *gin.Context) {
+	ledgerID, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || ledgerID <= 0 {
+		response.BadRequest(c, "Invalid id")
+		return
+	}
+
+	var req RevokeRebateRequest
+	if c.Request.ContentLength != 0 {
+		if err := c.ShouldBindJSON(&req); err != nil {
+			response.BadRequest(c, "Invalid request: "+err.Error())
+			return
+		}
+	}
+
+	var revokedBy int64
+	if subject, ok := middleware.GetAuthSubjectFromContext(c); ok {
+		revokedBy = subject.UserID
+	}
+
+	result, err := h.affiliateService.AdminRevokeRebate(c.Request.Context(), ledgerID, revokedBy, req.Reason)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
 	}
 	response.Success(c, result)
 }

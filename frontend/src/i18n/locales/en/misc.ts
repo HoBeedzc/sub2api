@@ -532,6 +532,7 @@ export default {
       completedAt: 'Completed At',
       expiresAt: 'Expires At',
       feeRate: 'Fee Rate',
+      invoiceRequested: 'Invoice Requested',
       refund: 'Refund',
       refundOrder: 'Refund Order',
       refundAmount: 'Refund Amount',

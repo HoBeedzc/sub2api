@@ -54,6 +54,9 @@ func (PaymentOrder) Fields() []ent.Field {
 		field.Float("bonus_amount").
 			SchemaType(map[string]string{dialect.Postgres: "decimal(20,2)"}).
 			Default(0),
+		// 开票标记：用户下单时勾选「需要开票」。开票订单不产生邀请返利。
+		field.Bool("invoice_requested").
+			Default(false),
 		field.String("recharge_code").
 			MaxLen(64),
 

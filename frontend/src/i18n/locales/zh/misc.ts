@@ -557,6 +557,7 @@ export default {
       completedAt: '完成时间',
       expiresAt: '过期时间',
       feeRate: '手续费率',
+      invoiceRequested: '开票',
       refund: '退款',
       refundOrder: '退款订单',
       refundAmount: '退款金额',

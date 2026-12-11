@@ -8,6 +8,7 @@ import (
 	"math"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
@@ -22,6 +23,10 @@ var (
 
 	ErrAffiliateQuotaInsufficient     = infraerrors.BadRequest("AFFILIATE_QUOTA_INSUFFICIENT", "insufficient available affiliate quota")
 	ErrAffiliateWithdrawAmountInvalid = infraerrors.BadRequest("AFFILIATE_WITHDRAW_AMOUNT_INVALID", "invalid offline withdrawal amount")
+
+	ErrAffiliateRebateNotFound       = infraerrors.NotFound("AFFILIATE_REBATE_NOT_FOUND", "affiliate rebate record not found")
+	ErrAffiliateRebateAlreadyRevoked = infraerrors.Conflict("AFFILIATE_REBATE_ALREADY_REVOKED", "affiliate rebate already revoked")
+	ErrAffiliateRevokeReasonTooLong  = infraerrors.BadRequest("AFFILIATE_REVOKE_REASON_TOO_LONG", "revoke reason is too long")
 )
 
 const (
@@ -30,6 +35,8 @@ const (
 	// 12-char codes and admin-customized codes (e.g. "VIP2026").
 	AffiliateCodeMinLength = 4
 	AffiliateCodeMaxLength = 32
+	// AffiliateRevokeReasonMaxLength 是取消原因的最大字符数，与流水的 revoke_reason 列宽一致。
+	AffiliateRevokeReasonMaxLength = 200
 )
 
 // affiliateCodeValidChar accepts uppercase letters, digits, underscore and dash.
@@ -108,6 +115,9 @@ type AffiliateRepository interface {
 	ThawFrozenQuota(ctx context.Context, userID int64) (float64, error)
 	TransferQuotaToBalance(ctx context.Context, userID int64) (float64, float64, error)
 	WithdrawQuota(ctx context.Context, userID int64, amount float64, operationID string) (*AffiliateWithdrawResult, error)
+	// RevokeAccrue 取消一笔返利入账：标记该流水并从邀请人的返利额度里扣回。
+	// 额度不足以覆盖时扣到 0 为止，差额作为 UnrecoveredAmount 返回。
+	RevokeAccrue(ctx context.Context, ledgerID, revokedBy int64, reason string) (*AffiliateRevokeResult, error)
 	ListInvitees(ctx context.Context, inviterID int64, limit int) ([]AffiliateInvitee, error)
 
 	// 管理端：用户级专属配置
@@ -164,22 +174,44 @@ type AffiliateInviteRecord struct {
 
 // AffiliateRebateRecord 是一笔返利入账流水。非订单来源（兑换码、管理员充值）
 // 的流水没有订单信息，OrderID/OrderAmount/PayAmount 为 nil；被邀请人账号被删除时
-// InviteeID 为 nil。
+// InviteeID 为 nil。被管理员取消的流水同样列出，RevokedAt 非空；未取消的流水带
+// RevocableAmount（当前还能从邀请人返利额度里扣回的金额）。
 type AffiliateRebateRecord struct {
-	OrderID         *int64    `json:"order_id"`
-	OutTradeNo      string    `json:"out_trade_no"`
-	InviterID       int64     `json:"inviter_id"`
-	InviterEmail    string    `json:"inviter_email"`
-	InviterUsername string    `json:"inviter_username"`
-	InviteeID       *int64    `json:"invitee_id"`
-	InviteeEmail    string    `json:"invitee_email"`
-	InviteeUsername string    `json:"invitee_username"`
-	OrderAmount     *float64  `json:"order_amount"`
-	PayAmount       *float64  `json:"pay_amount"`
-	RebateAmount    float64   `json:"rebate_amount"`
-	PaymentType     string    `json:"payment_type"`
-	OrderStatus     string    `json:"order_status"`
-	CreatedAt       time.Time `json:"created_at"`
+	LedgerID        int64      `json:"ledger_id"`
+	OrderID         *int64     `json:"order_id"`
+	OutTradeNo      string     `json:"out_trade_no"`
+	InviterID       int64      `json:"inviter_id"`
+	InviterEmail    string     `json:"inviter_email"`
+	InviterUsername string     `json:"inviter_username"`
+	InviteeID       *int64     `json:"invitee_id"`
+	InviteeEmail    string     `json:"invitee_email"`
+	InviteeUsername string     `json:"invitee_username"`
+	OrderAmount     *float64   `json:"order_amount"`
+	PayAmount       *float64   `json:"pay_amount"`
+	RebateAmount    float64    `json:"rebate_amount"`
+	PaymentType     string     `json:"payment_type"`
+	OrderStatus     string     `json:"order_status"`
+	CreatedAt       time.Time  `json:"created_at"`
+	RevokedAt       *time.Time `json:"revoked_at"`
+	RevokedBy       *int64     `json:"revoked_by"`
+	RevokeReason    *string    `json:"revoke_reason"`
+	Frozen          bool       `json:"frozen"`
+	RevocableAmount *float64   `json:"revocable_amount"`
+}
+
+// AffiliateRevokeResult 是一笔返利被取消后的结果。DeductedAmount 是从邀请人
+// 返利额度里实际扣回的金额；UnrecoveredAmount 是返利中已转入余额或已提现、
+// 额度不足以扣回的部分，不会从用户余额扣回。
+type AffiliateRevokeResult struct {
+	LedgerID            int64     `json:"ledger_id"`
+	UserID              int64     `json:"user_id"`
+	Amount              float64   `json:"amount"`
+	DeductedAmount      float64   `json:"deducted_amount"`
+	UnrecoveredAmount   float64   `json:"unrecovered_amount"`
+	AvailableQuotaAfter float64   `json:"available_quota_after"`
+	FrozenQuotaAfter    float64   `json:"frozen_quota_after"`
+	HistoryQuotaAfter   float64   `json:"history_quota_after"`
+	RevokedAt           time.Time `json:"revoked_at"`
 }
 
 // AffiliateTransferRecord 是一笔返利额度流出：Action 为 transfer（用户转入余额）
@@ -632,6 +664,24 @@ func (s *AffiliateService) AdminWithdrawQuota(ctx context.Context, userID int64,
 func affiliateWithdrawOperationID(idempotencyKey string) string {
 	sum := sha256.Sum256([]byte("admin.affiliates.withdraw\x00" + idempotencyKey))
 	return hex.EncodeToString(sum[:])
+}
+
+// AdminRevokeRebate 取消一笔返利入账：该笔不再计入单人返利上限、被邀请人累计返利
+// 与邀请人历史返利，并从邀请人当前的返利额度里扣回。已转入余额或已提现的部分
+// 无法从额度扣回，作为 UnrecoveredAmount 返回，不动用户余额。
+// 同一笔返利只能取消一次，重复取消返回 ErrAffiliateRebateAlreadyRevoked。
+func (s *AffiliateService) AdminRevokeRebate(ctx context.Context, ledgerID, revokedBy int64, reason string) (*AffiliateRevokeResult, error) {
+	if ledgerID <= 0 {
+		return nil, ErrAffiliateRebateNotFound
+	}
+	if s == nil || s.repo == nil {
+		return nil, infraerrors.ServiceUnavailable("SERVICE_UNAVAILABLE", "affiliate service unavailable")
+	}
+	reason = strings.TrimSpace(reason)
+	if utf8.RuneCountInString(reason) > AffiliateRevokeReasonMaxLength {
+		return nil, ErrAffiliateRevokeReasonTooLong
+	}
+	return s.repo.RevokeAccrue(ctx, ledgerID, revokedBy, reason)
 }
 
 // AdminListCustomUsers 列出有专属配置的用户。

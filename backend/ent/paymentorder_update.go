@@ -175,6 +175,20 @@ func (_u *PaymentOrderUpdate) AddBonusAmount(v float64) *PaymentOrderUpdate {
 	return _u
 }
 
+// SetInvoiceRequested sets the "invoice_requested" field.
+func (_u *PaymentOrderUpdate) SetInvoiceRequested(v bool) *PaymentOrderUpdate {
+	_u.mutation.SetInvoiceRequested(v)
+	return _u
+}
+
+// SetNillableInvoiceRequested sets the "invoice_requested" field if the given value is not nil.
+func (_u *PaymentOrderUpdate) SetNillableInvoiceRequested(v *bool) *PaymentOrderUpdate {
+	if v != nil {
+		_u.SetInvoiceRequested(*v)
+	}
+	return _u
+}
+
 // SetRechargeCode sets the "recharge_code" field.
 func (_u *PaymentOrderUpdate) SetRechargeCode(v string) *PaymentOrderUpdate {
 	_u.mutation.SetRechargeCode(v)
@@ -908,6 +922,9 @@ func (_u *PaymentOrderUpdate) sqlSave(ctx context.Context) (_node int, err error
 	if value, ok := _u.mutation.AddedBonusAmount(); ok {
 		_spec.AddField(paymentorder.FieldBonusAmount, field.TypeFloat64, value)
 	}
+	if value, ok := _u.mutation.InvoiceRequested(); ok {
+		_spec.SetField(paymentorder.FieldInvoiceRequested, field.TypeBool, value)
+	}
 	if value, ok := _u.mutation.RechargeCode(); ok {
 		_spec.SetField(paymentorder.FieldRechargeCode, field.TypeString, value)
 	}
@@ -1262,6 +1279,20 @@ func (_u *PaymentOrderUpdateOne) SetNillableBonusAmount(v *float64) *PaymentOrde
 // AddBonusAmount adds value to the "bonus_amount" field.
 func (_u *PaymentOrderUpdateOne) AddBonusAmount(v float64) *PaymentOrderUpdateOne {
 	_u.mutation.AddBonusAmount(v)
+	return _u
+}
+
+// SetInvoiceRequested sets the "invoice_requested" field.
+func (_u *PaymentOrderUpdateOne) SetInvoiceRequested(v bool) *PaymentOrderUpdateOne {
+	_u.mutation.SetInvoiceRequested(v)
+	return _u
+}
+
+// SetNillableInvoiceRequested sets the "invoice_requested" field if the given value is not nil.
+func (_u *PaymentOrderUpdateOne) SetNillableInvoiceRequested(v *bool) *PaymentOrderUpdateOne {
+	if v != nil {
+		_u.SetInvoiceRequested(*v)
+	}
 	return _u
 }
 
@@ -2027,6 +2058,9 @@ func (_u *PaymentOrderUpdateOne) sqlSave(ctx context.Context) (_node *PaymentOrd
 	}
 	if value, ok := _u.mutation.AddedBonusAmount(); ok {
 		_spec.AddField(paymentorder.FieldBonusAmount, field.TypeFloat64, value)
+	}
+	if value, ok := _u.mutation.InvoiceRequested(); ok {
+		_spec.SetField(paymentorder.FieldInvoiceRequested, field.TypeBool, value)
 	}
 	if value, ok := _u.mutation.RechargeCode(); ok {
 		_spec.SetField(paymentorder.FieldRechargeCode, field.TypeString, value)

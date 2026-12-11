@@ -93,7 +93,25 @@
             <span v-else class="text-sm text-gray-900 dark:text-white">¥{{ formatAmount(row.pay_amount) }}</span>
           </template>
           <template #cell-rebate_amount="{ row }">
-            <AmountText :value="row.rebate_amount" strong />
+            <span
+              v-if="isRevoked(row)"
+              class="text-sm text-gray-400 line-through dark:text-dark-500"
+              data-test="affiliate-rebate-amount-revoked"
+            >
+              ${{ formatAmount(row.rebate_amount) }}
+            </span>
+            <AmountText v-else :value="row.rebate_amount" strong />
+          </template>
+          <template #cell-status="{ row }">
+            <span
+              v-if="isRevoked(row)"
+              class="badge whitespace-nowrap badge-danger"
+              :title="row.revoke_reason || undefined"
+              data-test="affiliate-rebate-status-revoked"
+            >
+              {{ t('admin.affiliates.rebateStatus.revoked') }}
+            </span>
+            <span v-else class="badge whitespace-nowrap badge-success">{{ t('admin.affiliates.rebateStatus.active') }}</span>
           </template>
           <template #cell-action="{ row }">
             <span :class="['badge whitespace-nowrap', row.action === 'withdraw' ? 'badge-warning' : 'badge-primary']">
@@ -118,6 +136,17 @@
           <template #cell-created_at="{ row }">
             <span class="text-sm text-gray-700 dark:text-gray-300">{{ formatDateTime(row.created_at) }}</span>
           </template>
+          <template #cell-actions="{ row }">
+            <button
+              v-if="props.type === 'rebates' && !isRevoked(row)"
+              type="button"
+              class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-900/20"
+              data-test="affiliate-revoke-open"
+              @click="openRevokeDialog(row)"
+            >
+              {{ t('admin.affiliates.revoke.button') }}
+            </button>
+          </template>
         </DataTable>
       </template>
 
@@ -138,6 +167,14 @@
       :show="withdrawDialog"
       @close="withdrawDialog = false"
       @success="handleWithdrawSuccess"
+    />
+
+    <AffiliateRebateRevokeDialog
+      v-if="revokingRecord"
+      :show="revokeDialog"
+      :record="revokingRecord"
+      @close="revokeDialog = false"
+      @success="handleRevokeSuccess"
     />
 
     <BaseDialog
@@ -179,6 +216,7 @@ import BaseDialog from '@/components/common/BaseDialog.vue'
 import Icon from '@/components/icons/Icon.vue'
 import OrderStatusBadge from '@/components/payment/OrderStatusBadge.vue'
 import AffiliateOfflineWithdrawDialog from './AffiliateOfflineWithdrawDialog.vue'
+import AffiliateRebateRevokeDialog from './AffiliateRebateRevokeDialog.vue'
 import type { Column } from '@/components/common/types'
 import { useAppStore } from '@/stores/app'
 import { affiliatesAPI, type AffiliateInviteRecord, type AffiliateRebateRecord, type AffiliateTransferRecord, type AffiliateUserOverview, type ListAffiliateRecordsParams } from '@/api/admin/affiliates'
@@ -203,6 +241,8 @@ const overviewDialog = ref(false)
 const overviewLoading = ref(false)
 const selectedOverview = ref<AffiliateUserOverview | null>(null)
 const withdrawDialog = ref(false)
+const revokeDialog = ref(false)
+const revokingRecord = ref<AffiliateRebateRecord | null>(null)
 let debounceTimer: ReturnType<typeof setTimeout> | null = null
 
 const columns = computed<Column[]>(() => {
@@ -223,9 +263,11 @@ const columns = computed<Column[]>(() => {
       { key: 'order_amount', label: t('admin.affiliates.records.orderAmount'), sortable: true },
       { key: 'pay_amount', label: t('admin.affiliates.records.payAmount'), sortable: true },
       { key: 'rebate_amount', label: t('admin.affiliates.records.rebateAmount') },
+      { key: 'status', label: t('admin.affiliates.records.status'), sortable: true },
       { key: 'payment_type', label: t('admin.affiliates.records.paymentType'), sortable: true },
       { key: 'order_status', label: t('admin.affiliates.records.orderStatus'), sortable: true },
       { key: 'created_at', label: t('admin.affiliates.records.rebatedAt'), sortable: true },
+      { key: 'actions', label: t('common.actions') },
     ]
   }
   return [
@@ -335,6 +377,21 @@ function handleSort(key: string, order: 'asc' | 'desc') {
 
 function handleWithdrawSuccess() {
   withdrawDialog.value = false
+  reloadFromFirstPage()
+}
+
+function isRevoked(row: { revoked_at?: string | null }): boolean {
+  return row.revoked_at != null
+}
+
+function openRevokeDialog(row: AffiliateRebateRecord) {
+  revokingRecord.value = row
+  revokeDialog.value = true
+}
+
+function handleRevokeSuccess() {
+  revokeDialog.value = false
+  revokingRecord.value = null
   reloadFromFirstPage()
 }
 

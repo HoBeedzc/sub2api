@@ -411,6 +411,10 @@ func (r *oauthEmailAffiliateRepoStub) WithdrawQuota(context.Context, int64, floa
 	panic("unexpected WithdrawQuota call")
 }
 
+func (r *oauthEmailAffiliateRepoStub) RevokeAccrue(context.Context, int64, int64, string) (*service.AffiliateRevokeResult, error) {
+	panic("unexpected RevokeAccrue call")
+}
+
 func (r *oauthEmailAffiliateRepoStub) ListInvitees(context.Context, int64, int) ([]service.AffiliateInvitee, error) {
 	panic("unexpected ListInvitees call")
 }

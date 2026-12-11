@@ -245,3 +245,72 @@ func TestAdminWithdrawQuota_PropagatesRepositoryErrors(t *testing.T) {
 		require.ErrorIs(t, err, want)
 	}
 }
+
+type affiliateRevokeCall struct {
+	ledgerID  int64
+	revokedBy int64
+	reason    string
+}
+
+type affiliateRevokeRepoStub struct {
+	AffiliateRepository
+	calls  []affiliateRevokeCall
+	result *AffiliateRevokeResult
+	err    error
+}
+
+func (s *affiliateRevokeRepoStub) RevokeAccrue(_ context.Context, ledgerID, revokedBy int64, reason string) (*AffiliateRevokeResult, error) {
+	s.calls = append(s.calls, affiliateRevokeCall{ledgerID: ledgerID, revokedBy: revokedBy, reason: reason})
+	return s.result, s.err
+}
+
+// TestAdminRevokeRebate_RejectsInvalidLedger 验证缺少流水 ID 时直接拒绝，不进入仓储。
+func TestAdminRevokeRebate_RejectsInvalidLedger(t *testing.T) {
+	t.Parallel()
+	repo := &affiliateRevokeRepoStub{}
+	svc := &AffiliateService{repo: repo}
+	_, err := svc.AdminRevokeRebate(context.Background(), 0, 7, "")
+	require.ErrorIs(t, err, ErrAffiliateRebateNotFound)
+	require.Empty(t, repo.calls)
+}
+
+// TestAdminRevokeRebate_TrimsReasonAndReturnsRepositoryResult 验证取消原因去除首尾空白后，
+// 连同流水 ID 与操作人交给仓储，仓储结果原样返回。
+func TestAdminRevokeRebate_TrimsReasonAndReturnsRepositoryResult(t *testing.T) {
+	t.Parallel()
+	want := &AffiliateRevokeResult{LedgerID: 9, UserID: 42, Amount: 10, DeductedAmount: 4, UnrecoveredAmount: 6}
+	repo := &affiliateRevokeRepoStub{result: want}
+	svc := &AffiliateService{repo: repo}
+
+	got, err := svc.AdminRevokeRebate(context.Background(), 9, 7, "  开票订单不返利  ")
+	require.NoError(t, err)
+	require.Same(t, want, got)
+	require.Equal(t, []affiliateRevokeCall{{ledgerID: 9, revokedBy: 7, reason: "开票订单不返利"}}, repo.calls)
+}
+
+// TestAdminRevokeRebate_LimitsReasonLength 验证取消原因按字符数限制在列宽以内，
+// 超长时不进入仓储。
+func TestAdminRevokeRebate_LimitsReasonLength(t *testing.T) {
+	t.Parallel()
+	repo := &affiliateRevokeRepoStub{result: &AffiliateRevokeResult{LedgerID: 9}}
+	svc := &AffiliateService{repo: repo}
+
+	_, err := svc.AdminRevokeRebate(context.Background(), 9, 7, strings.Repeat("因", AffiliateRevokeReasonMaxLength))
+	require.NoError(t, err)
+
+	_, err = svc.AdminRevokeRebate(context.Background(), 9, 7, strings.Repeat("因", AffiliateRevokeReasonMaxLength+1))
+	require.ErrorIs(t, err, ErrAffiliateRevokeReasonTooLong)
+	require.Len(t, repo.calls, 1)
+}
+
+// TestAdminRevokeRebate_PropagatesRepositoryErrors 验证流水不存在与重复取消由仓储判定，
+// 服务层原样返回，前端据错误码提示。
+func TestAdminRevokeRebate_PropagatesRepositoryErrors(t *testing.T) {
+	t.Parallel()
+	for _, want := range []error{ErrAffiliateRebateNotFound, ErrAffiliateRebateAlreadyRevoked} {
+		repo := &affiliateRevokeRepoStub{err: want}
+		svc := &AffiliateService{repo: repo}
+		_, err := svc.AdminRevokeRebate(context.Background(), 9, 7, "")
+		require.ErrorIs(t, err, want)
+	}
+}

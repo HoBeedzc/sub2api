@@ -95,6 +95,20 @@ func (_c *PaymentOrderCreate) SetNillableBonusAmount(v *float64) *PaymentOrderCr
 	return _c
 }
 
+// SetInvoiceRequested sets the "invoice_requested" field.
+func (_c *PaymentOrderCreate) SetInvoiceRequested(v bool) *PaymentOrderCreate {
+	_c.mutation.SetInvoiceRequested(v)
+	return _c
+}
+
+// SetNillableInvoiceRequested sets the "invoice_requested" field if the given value is not nil.
+func (_c *PaymentOrderCreate) SetNillableInvoiceRequested(v *bool) *PaymentOrderCreate {
+	if v != nil {
+		_c.SetInvoiceRequested(*v)
+	}
+	return _c
+}
+
 // SetRechargeCode sets the "recharge_code" field.
 func (_c *PaymentOrderCreate) SetRechargeCode(v string) *PaymentOrderCreate {
 	_c.mutation.SetRechargeCode(v)
@@ -535,6 +549,10 @@ func (_c *PaymentOrderCreate) defaults() {
 		v := paymentorder.DefaultBonusAmount
 		_c.mutation.SetBonusAmount(v)
 	}
+	if _, ok := _c.mutation.InvoiceRequested(); !ok {
+		v := paymentorder.DefaultInvoiceRequested
+		_c.mutation.SetInvoiceRequested(v)
+	}
 	if _, ok := _c.mutation.OutTradeNo(); !ok {
 		v := paymentorder.DefaultOutTradeNo
 		_c.mutation.SetOutTradeNo(v)
@@ -597,6 +615,9 @@ func (_c *PaymentOrderCreate) check() error {
 	}
 	if _, ok := _c.mutation.BonusAmount(); !ok {
 		return &ValidationError{Name: "bonus_amount", err: errors.New(`ent: missing required field "PaymentOrder.bonus_amount"`)}
+	}
+	if _, ok := _c.mutation.InvoiceRequested(); !ok {
+		return &ValidationError{Name: "invoice_requested", err: errors.New(`ent: missing required field "PaymentOrder.invoice_requested"`)}
 	}
 	if _, ok := _c.mutation.RechargeCode(); !ok {
 		return &ValidationError{Name: "recharge_code", err: errors.New(`ent: missing required field "PaymentOrder.recharge_code"`)}
@@ -749,6 +770,10 @@ func (_c *PaymentOrderCreate) createSpec() (*PaymentOrder, *sqlgraph.CreateSpec)
 	if value, ok := _c.mutation.BonusAmount(); ok {
 		_spec.SetField(paymentorder.FieldBonusAmount, field.TypeFloat64, value)
 		_node.BonusAmount = value
+	}
+	if value, ok := _c.mutation.InvoiceRequested(); ok {
+		_spec.SetField(paymentorder.FieldInvoiceRequested, field.TypeBool, value)
+		_node.InvoiceRequested = value
 	}
 	if value, ok := _c.mutation.RechargeCode(); ok {
 		_spec.SetField(paymentorder.FieldRechargeCode, field.TypeString, value)
@@ -1070,6 +1095,18 @@ func (u *PaymentOrderUpsert) UpdateBonusAmount() *PaymentOrderUpsert {
 // AddBonusAmount adds v to the "bonus_amount" field.
 func (u *PaymentOrderUpsert) AddBonusAmount(v float64) *PaymentOrderUpsert {
 	u.Add(paymentorder.FieldBonusAmount, v)
+	return u
+}
+
+// SetInvoiceRequested sets the "invoice_requested" field.
+func (u *PaymentOrderUpsert) SetInvoiceRequested(v bool) *PaymentOrderUpsert {
+	u.Set(paymentorder.FieldInvoiceRequested, v)
+	return u
+}
+
+// UpdateInvoiceRequested sets the "invoice_requested" field to the value that was provided on create.
+func (u *PaymentOrderUpsert) UpdateInvoiceRequested() *PaymentOrderUpsert {
+	u.SetExcluded(paymentorder.FieldInvoiceRequested)
 	return u
 }
 
@@ -1772,6 +1809,20 @@ func (u *PaymentOrderUpsertOne) AddBonusAmount(v float64) *PaymentOrderUpsertOne
 func (u *PaymentOrderUpsertOne) UpdateBonusAmount() *PaymentOrderUpsertOne {
 	return u.Update(func(s *PaymentOrderUpsert) {
 		s.UpdateBonusAmount()
+	})
+}
+
+// SetInvoiceRequested sets the "invoice_requested" field.
+func (u *PaymentOrderUpsertOne) SetInvoiceRequested(v bool) *PaymentOrderUpsertOne {
+	return u.Update(func(s *PaymentOrderUpsert) {
+		s.SetInvoiceRequested(v)
+	})
+}
+
+// UpdateInvoiceRequested sets the "invoice_requested" field to the value that was provided on create.
+func (u *PaymentOrderUpsertOne) UpdateInvoiceRequested() *PaymentOrderUpsertOne {
+	return u.Update(func(s *PaymentOrderUpsert) {
+		s.UpdateInvoiceRequested()
 	})
 }
 
@@ -2725,6 +2776,20 @@ func (u *PaymentOrderUpsertBulk) AddBonusAmount(v float64) *PaymentOrderUpsertBu
 func (u *PaymentOrderUpsertBulk) UpdateBonusAmount() *PaymentOrderUpsertBulk {
 	return u.Update(func(s *PaymentOrderUpsert) {
 		s.UpdateBonusAmount()
+	})
+}
+
+// SetInvoiceRequested sets the "invoice_requested" field.
+func (u *PaymentOrderUpsertBulk) SetInvoiceRequested(v bool) *PaymentOrderUpsertBulk {
+	return u.Update(func(s *PaymentOrderUpsert) {
+		s.SetInvoiceRequested(v)
+	})
+}
+
+// UpdateInvoiceRequested sets the "invoice_requested" field to the value that was provided on create.
+func (u *PaymentOrderUpsertBulk) UpdateInvoiceRequested() *PaymentOrderUpsertBulk {
+	return u.Update(func(s *PaymentOrderUpsert) {
+		s.UpdateInvoiceRequested()
 	})
 }
 

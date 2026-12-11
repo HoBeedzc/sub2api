@@ -73,3 +73,56 @@ func TestAffiliateWithdrawClaimsOperationBeforeDeducting(t *testing.T) {
 	require.Contains(t, string(migration), "CREATE UNIQUE INDEX IF NOT EXISTS idx_user_affiliate_ledger_operation_id")
 	require.Contains(t, string(migration), "WHERE operation_id IS NOT NULL")
 }
+
+// TestAffiliateAccrueSumsExcludeRevoked 锁定已取消的返利不再计入任何累计：单人返利上限、
+// 用户侧与管理端的被邀请人累计返利、返利总览都按 revoked_at 过滤。返利记录列表本身
+// 不过滤，已取消的流水要留在列表里展示。
+func TestAffiliateAccrueSumsExcludeRevoked(t *testing.T) {
+	source, err := os.ReadFile("affiliate_repo.go")
+	require.NoError(t, err)
+	content := string(source)
+
+	require.Contains(t, content,
+		"AND source_user_id = $2 AND action = 'accrue' AND revoked_at IS NULL")
+	require.Equal(t, 2, strings.Count(content,
+		"AND ual.action = 'accrue'\n      AND ual.revoked_at IS NULL"),
+		"both invitee rebate sums must skip revoked accruals")
+
+	overview := strings.Join(strings.Fields(affiliateUserOverviewSQL), " ")
+	require.Contains(t, overview, "action = 'accrue' AND source_user_id IS NOT NULL AND revoked_at IS NULL")
+	require.Contains(t, overview, "frozen_until <= NOW() AND revoked_at IS NULL")
+
+	rebateRecords := content[strings.Index(content, "func (r *affiliateRepository) ListAffiliateRebateRecords("):]
+	rebateRecords = rebateRecords[:strings.Index(rebateRecords, "func (r *affiliateRepository) ListAffiliateTransferRecords(")]
+	require.Contains(t, rebateRecords, "WHERE ual.action = 'accrue'")
+	require.NotContains(t, rebateRecords, "revoked_at IS NULL", "rebate records keep revoked accruals listed")
+}
+
+// TestAffiliateRevokeLocksLedgerRowBeforeProfileRow 锁定取消返利的加锁顺序与解冻、转余额、
+// 线下提现一致（先流水行、后 user_affiliates 行），避免并发时互相死锁；取消标记的列
+// 由迁移建立。
+func TestAffiliateRevokeLocksLedgerRowBeforeProfileRow(t *testing.T) {
+	source, err := os.ReadFile("affiliate_repo.go")
+	require.NoError(t, err)
+	content := string(source)
+
+	revoke := content[strings.Index(content, "func (r *affiliateRepository) RevokeAccrue("):]
+	revoke = revoke[:strings.Index(revoke, "\n}\n")]
+	claimAt := strings.Index(revoke, "claimAffiliateAccrueRevocation(")
+	lockAt := strings.Index(revoke, "lockAffiliateQuotas(")
+	deductAt := strings.Index(revoke, "deductRevokedAffiliateQuota(")
+	require.Positive(t, claimAt)
+	require.Greater(t, lockAt, claimAt, "ledger row must be claimed before locking the affiliate profile")
+	require.Greater(t, deductAt, lockAt, "quota deduction must happen under the profile lock")
+
+	claim := content[strings.Index(content, "func claimAffiliateAccrueRevocation("):]
+	claim = claim[:strings.Index(claim, "\n}\n")]
+	require.Contains(t, claim, "AND action = 'accrue'\n  AND revoked_at IS NULL")
+	require.Contains(t, claim, "frozen_until IS NOT NULL AS frozen")
+
+	migration, err := os.ReadFile("../../migrations/253_invoice_orders_skip_affiliate_rebate.sql")
+	require.NoError(t, err)
+	require.Contains(t, string(migration), "ADD COLUMN IF NOT EXISTS revoked_at TIMESTAMPTZ NULL")
+	require.Contains(t, string(migration), "ADD COLUMN IF NOT EXISTS revoked_by BIGINT NULL")
+	require.Contains(t, string(migration), "ADD COLUMN IF NOT EXISTS revoke_reason VARCHAR(200) NULL")
+}

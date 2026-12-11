@@ -61,6 +61,9 @@ func (r *signupInvitationAffiliateRepoStub) TransferQuotaToBalance(context.Conte
 func (r *signupInvitationAffiliateRepoStub) WithdrawQuota(context.Context, int64, float64, string) (*AffiliateWithdrawResult, error) {
 	panic("unexpected WithdrawQuota call")
 }
+func (r *signupInvitationAffiliateRepoStub) RevokeAccrue(context.Context, int64, int64, string) (*AffiliateRevokeResult, error) {
+	panic("unexpected RevokeAccrue call")
+}
 func (r *signupInvitationAffiliateRepoStub) ListInvitees(context.Context, int64, int) ([]AffiliateInvitee, error) {
 	panic("unexpected ListInvitees call")
 }
